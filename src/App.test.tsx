@@ -51,10 +51,10 @@ describe('应用集成流程（示例《雾灯塔》）', () => {
     expect(screen.queryByRole('button', { name: /回放第/ })).toBeNull();
     expect(screen.getByText('结局场景不再提供可执行选择。可重新开始或读取存档。')).toBeTruthy();
 
-    // 7. 保存进度：存档绑定快照与完整状态
+    // 7. 保存进度：存档绑定快照与完整状态（含调用栈/局部变量）
     fireEvent.click(screen.getByRole('button', { name: '保存进度' }));
     expect(await screen.findByText(/进度已保存/)).toBeTruthy();
-    expect(await screen.findByText('绑定匹配')).toBeTruthy();
+    expect(await screen.findByText('可读取')).toBeTruthy();
 
     // 8. 验证中改稿：重跑搜索后修改草稿，回到验证页应提示结果过期
     fireEvent.click(screen.getByRole('button', { name: '可达性验证' }));
@@ -97,5 +97,44 @@ describe('应用集成流程（示例《雾灯塔》）', () => {
     await waitFor(() =>
       expect(screen.getByTestId('player-scene-title').textContent).toContain('雾锁村口'),
     );
+  }, 30000);
+
+  it('支线端到端：村口进入问路→查看局部变量与调用链→返回本次来处', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '载入示例《雾灯塔》' }));
+    await screen.findByRole('img', { name: '故事场景连线图' });
+    fireEvent.click(screen.getByRole('button', { name: '发布快照' }));
+    await screen.findByText(/已发布 v1 不可变快照/);
+
+    // 作者界面的支线页同时展示共享定义与调用链统计（2 处入口复用同一支线）
+    fireEvent.click(screen.getByRole('button', { name: /支线与调用/ }));
+    expect(await screen.findByText('2 处入口')).toBeTruthy();
+
+    // 玩家进入快照，从村口这个入口调用问路支线
+    fireEvent.click(screen.getByRole('button', { name: '玩家试玩' }));
+    fireEvent.click(await screen.findByRole('button', { name: '进入' }));
+    await screen.findByTestId('player-scene-title');
+    fireEvent.click(screen.getByRole('button', { name: /向村口老人问路/ }));
+
+    // 进入支线：标题带层信息，侧栏调用链深度 1，局部整数初值 0
+    expect(await screen.findByText(/支线：问路对话（第 1 层）/)).toBeTruthy();
+    expect(screen.getByText(/调用链（深度 1 \/ 8）/)).toBeTruthy();
+    expect(screen.getByTestId('local-ask_times').textContent).toContain('0');
+
+    // 追问一次，局部整数 +1
+    fireEvent.click(screen.getByRole('button', { name: /再追问一个细节/ }));
+    expect(screen.getByTestId('local-ask_times').textContent).toContain('1');
+    fireEvent.click(screen.getByRole('button', { name: /回到搭话处/ }));
+
+    // 走到道别并选择“返回本次来处”
+    fireEvent.click(screen.getByRole('button', { name: /道谢，准备离开/ }));
+    fireEvent.click(screen.getByRole('button', { name: /返回本次来处/ }));
+
+    // 精确回到村口这个入口，调用栈清空
+    await waitFor(() =>
+      expect(screen.getByTestId('player-scene-title').textContent).toContain('雾锁村口'),
+    );
+    expect(screen.getByText(/调用链（深度 0 \/ 8）/)).toBeTruthy();
+    expect(screen.getByText('当前在主线，没有进行中的支线调用。')).toBeTruthy();
   }, 30000);
 });

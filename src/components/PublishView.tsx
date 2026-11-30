@@ -1,5 +1,6 @@
 import type { StoryProject, StorySnapshot } from '../core/types';
 import { contentHash } from '../core/hash';
+import { computeExpansionStats } from '../core/subroutine';
 import { exportProjectFile } from '../core/transfer';
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 export default function PublishView({ project, snapshots, onPublish, onPlay }: Props) {
   const mine = snapshots.filter((s) => s.projectId === project.id);
   const draftHash = contentHash(project);
+  const stats = computeExpansionStats(project);
 
   return (
     <div className="full-height" style={{ maxWidth: 880, margin: '0 auto', width: '100%' }}>
@@ -26,6 +28,36 @@ export default function PublishView({ project, snapshots, onPublish, onPlay }: P
           <button onClick={() => exportProjectFile(project)}>导出工程 JSON（可在新浏览器存储重新打开）</button>
         </div>
         <div className="mono muted" style={{ marginTop: 8 }}>当前草稿内容哈希：{draftHash}</div>
+      </div>
+
+      <div className="card" style={{ marginTop: 14 }}>
+        <h3>支线复用与发布展开统计</h3>
+        <p className="muted">
+          运行时采用“共享支线 + 返回栈”：节点少，存档/返回时精确恢复每帧的返回场景与局部变量。
+          下表同时给出“按调用处展开”的节点实例代价，便于核对两种发布形态。
+        </p>
+        <table className="stats">
+          <tbody>
+            <tr><th>共享支线定义数</th><td>{stats.subroutineCount}</td></tr>
+            <tr><th>调用入口（调用选择）总数</th><td>{stats.entryCount}</td></tr>
+            <tr><th>共享支线节点数</th><td>{stats.sharedSceneCount}</td></tr>
+            <tr><th>若按调用处展开的节点实例总数</th><td>{stats.expandedInstanceCount}</td></tr>
+            <tr><th>需要保存的返回记录条数</th><td>{stats.returnRecordCount}</td></tr>
+            <tr><th>单条调用链并存帧上限（最大调用深度）</th><td>{stats.maxConcurrentFrames}</td></tr>
+          </tbody>
+        </table>
+        {stats.perSubroutine.length > 0 && (
+          <div className="stack" style={{ marginTop: 8 }}>
+            {stats.perSubroutine.map((x) => (
+              <div key={x.subroutineId} className="choice-item">
+                <strong>{x.name}</strong>
+                <span className="muted">
+                  {' '}· {x.entries} 处入口 · 共享节点 {x.sceneCount} · 展开实例 {x.expandedNodes}（{x.entries}×{x.sceneCount}）
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="card" style={{ marginTop: 14 }}>
@@ -50,7 +82,7 @@ export default function PublishView({ project, snapshots, onPublish, onPlay }: P
                 <span className="k">发布时间</span><span>{new Date(s.publishedAt).toLocaleString()}</span>
                 <span className="k">快照 ID</span><span className="mono">{s.snapshotId}</span>
                 <span className="k">内容哈希</span><span className="mono">{s.contentHash}</span>
-                <span className="k">规模</span><span>{s.project.scenes.length} 场景 · {s.project.items.length} 物品 · {s.project.flags.length} 标记</span>
+                <span className="k">规模</span><span>{s.project.scenes.length} 场景 · {s.project.subroutines.length} 支线 · {s.project.items.length} 物品 · {s.project.flags.length} 标记 · 深度 {s.project.maxCallDepth}</span>
               </div>
             </div>
           );

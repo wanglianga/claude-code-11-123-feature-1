@@ -112,9 +112,16 @@ export default function GraphCanvas({
   const edges: { source: Scene; target?: Scene; choice: Choice }[] = [];
   project.scenes.forEach((s) => {
     s.choices.forEach((c) => {
-      edges.push({ source: s, target: sceneById.get(c.target), choice: c });
+      // 调用选择指向支线而非场景；返回选择没有场景目标——二者单独渲染
+      if (c.kind === 'call' || c.kind === 'return') {
+        edges.push({ source: s, target: undefined, choice: c });
+      } else {
+        edges.push({ source: s, target: sceneById.get(c.target), choice: c });
+      }
     });
   });
+
+  const subById = new Map(project.subroutines.map((s) => [s.id, s]));
 
   return (
     <svg
@@ -139,6 +146,43 @@ export default function GraphCanvas({
       {edges.map(({ source, target, choice }) => {
         const key = `${source.id}/${choice.id}`;
         const selected = selectedChoiceKey === key;
+        if (choice.kind === 'call') {
+          const sub = subById.get(choice.target);
+          return (
+            <g key={key} onClick={(e) => { e.stopPropagation(); onSelectChoice(source.id, choice.id); }}>
+              <line
+                x1={source.x + NODE_W}
+                y1={source.y + NODE_H / 2}
+                x2={source.x + NODE_W + 70}
+                y2={source.y + NODE_H / 2 + 26}
+                stroke="#7c3aed"
+                strokeDasharray="2 5"
+                strokeWidth={2.5}
+              />
+              <text x={source.x + NODE_W + 6} y={source.y + NODE_H / 2 + 22} fill="#7c3aed" fontSize={11}>
+                调用 → {sub?.name ?? choice.target}
+              </text>
+            </g>
+          );
+        }
+        if (choice.kind === 'return') {
+          return (
+            <g key={key} onClick={(e) => { e.stopPropagation(); onSelectChoice(source.id, choice.id); }}>
+              <line
+                x1={source.x}
+                y1={source.y + NODE_H / 2}
+                x2={source.x - 70}
+                y2={source.y + NODE_H / 2 - 26}
+                stroke="#0e7490"
+                strokeDasharray="8 4"
+                strokeWidth={2}
+              />
+              <text x={source.x - 70} y={source.y + NODE_H / 2 - 30} fill="#0e7490" fontSize={11}>
+                返回调用处
+              </text>
+            </g>
+          );
+        }
         if (!target) {
           // 悬空连线：画到原目标坐标无意义，画一条红色虚线提示
           return (
@@ -159,15 +203,16 @@ export default function GraphCanvas({
           );
         }
         const pos = edgeLabelPos(source, target);
+        const isFinish = choice.kind === 'finish';
         return (
           <g key={key} onClick={(e) => { e.stopPropagation(); onSelectChoice(source.id, choice.id); }}>
             <path
               d={edgePath(source, target)}
-              className={`edge-path ${selected ? 'selected' : ''}`}
+              className={`edge-path ${isFinish ? 'finish-edge' : ''} ${selected ? 'selected' : ''}`}
               markerEnd={selected ? 'url(#arrow-selected)' : 'url(#arrow)'}
             />
             <text x={pos.x} y={pos.y} textAnchor="middle" className={`edge-label ${selected ? 'selected' : ''}`}>
-              {choice.text.length > 12 ? `${choice.text.slice(0, 12)}…` : choice.text}
+              {isFinish ? `结束：${choice.text.length > 8 ? `${choice.text.slice(0, 8)}…` : choice.text}` : (choice.text.length > 12 ? `${choice.text.slice(0, 12)}…` : choice.text)}
             </text>
           </g>
         );
@@ -188,8 +233,22 @@ export default function GraphCanvas({
       {project.scenes.map((scene) => {
         const selected = scene.id === selectedSceneId;
         const isStart = project.startSceneId === scene.id;
-        const fill = scene.ending ? 'var(--ending)' : isStart ? 'var(--start)' : 'var(--node)';
-        const stroke = scene.ending ? 'var(--ending-stroke)' : isStart ? 'var(--start-stroke)' : 'var(--node-stroke)';
+        const isSub = scene.subroutineId !== null;
+        const fill = scene.ending
+          ? 'var(--ending)'
+          : isStart
+            ? 'var(--start)'
+            : isSub
+              ? 'var(--sub-node)'
+              : 'var(--node)';
+        const stroke = scene.ending
+          ? 'var(--ending-stroke)'
+          : isStart
+            ? 'var(--start-stroke)'
+            : isSub
+              ? 'var(--sub-stroke)'
+              : 'var(--node-stroke)';
+        const subName = isSub ? subById.get(scene.subroutineId!)?.name ?? scene.subroutineId : null;
         return (
           <g
             key={scene.id}
@@ -206,7 +265,7 @@ export default function GraphCanvas({
               {scene.ending ? '结局场景' : `${scene.choices.length} 个选择`}
             </text>
             <text x={12} y={70} fontSize={11} fill="#6b7280">
-              {isStart ? '★ 起点' : ''}
+              {isStart ? '★ 起点' : isSub ? `◇ 支线：${subName}` : ''}
             </text>
             {/* 拉线端口：按下后拖到目标节点即可新增选择 */}
             <circle

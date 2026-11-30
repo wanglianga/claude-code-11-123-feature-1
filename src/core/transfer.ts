@@ -1,7 +1,9 @@
 // 工程 JSON 的导出/导入：导出的工程能在新浏览器存储里重新打开，全程不依赖远端服务。
-// 导入分两层把关：结构体检（validateProjectShape）+ 引用体检（validateProject）。
+// 导入分两层把关：结构体检（validateProjectShape，内部对旧版本字段做归一化）+ 引用体检（validateProject）。
+// 读档除了绑定快照，还做调用栈/局部变量完整性体检：缺帧或版本不符只报不可恢复，绝不拼接另一版本支线。
 
 import { validateProject, validateProjectShape } from './validation';
+import { checkSaveIntegrity } from './subroutine';
 import { uid } from './hash';
 import type { SaveSlot, StoryProject, StorySnapshot, StoryState } from './types';
 
@@ -48,7 +50,7 @@ export function importProjectFromText(text: string): ImportOutcome {
   return { ok: true, project, shapeErrors: [], referenceIssues };
 }
 
-/** 新建存档：绑定作品快照与完整玩家状态 */
+/** 新建存档：绑定作品快照与完整玩家状态（含调用栈与各帧局部变量） */
 export function createSave(
   snapshot: StorySnapshot,
   state: StoryState,
@@ -77,4 +79,19 @@ export function verifySaveBinding(save: SaveSlot, snapshot: StorySnapshot): bool
     save.projectId === snapshot.projectId &&
     save.contentHash === snapshot.contentHash
   );
+}
+
+export type SaveLoadCheck = { ok: true } | { ok: false; reason: string };
+
+/**
+ * 读档前的完整把关：先核对快照绑定，再在“本快照”上体检调用栈与局部变量。
+ * 任一不过都只返回不可恢复原因，调用方不得自行修补或拼接其他版本的支线。
+ */
+export function verifySaveLoadable(save: SaveSlot, snapshot: StorySnapshot): SaveLoadCheck {
+  if (!verifySaveBinding(save, snapshot)) {
+    return { ok: false, reason: '存档与当前快照不匹配（快照 id 或内容哈希不一致），拒绝读取' };
+  }
+  const integrity = checkSaveIntegrity(snapshot.project, save.state);
+  if (!integrity.ok) return integrity;
+  return { ok: true };
 }

@@ -2,7 +2,11 @@
 // - 回环：森林拾取火把后回到森林；山洞研读壁画后回到山洞；多处可返回森林
 // - 三路分支：森林场景恰有三个选择（拾火把 / 去山洞 / 去河岸）
 // - 从起点到主结局「点亮灯塔」的最短路线恰为 4 步，BFS 与 IDDFS 都应给出 4 步见证
+// - 可复用支线「问路」：4 个支线节点、布尔+整数局部变量，村口与河岸两个不同入口都能调用，
+//   返回时各自回到本次调用处；支线也能读改全局并以“结束整篇”直接落到主线结局
 import type { StoryProject } from './types';
+
+const NO_GLOBAL = { itemOps: [], setFlags: [], clearFlags: [], localOps: [] };
 
 export function createSampleStory(): StoryProject {
   const now = new Date('2026-11-30T08:00:00.000Z').toISOString();
@@ -14,13 +18,32 @@ export function createSampleStory(): StoryProject {
     createdAt: now,
     updatedAt: now,
     startSceneId: 'village',
+    maxCallDepth: 8,
     items: [
       { id: 'torch', name: '火把', max: 2 },
       { id: 'ration', name: '干粮', max: 3 },
     ],
-    flags: [{ id: 'found_map', name: '看懂星图' }],
+    flags: [
+      { id: 'found_map', name: '看懂星图' },
+      { id: 'got_directions', name: '问到灯塔路线' },
+    ],
     initialInventory: { torch: 1, ration: 1 },
     initialFlags: [],
+    subroutines: [
+      {
+        id: 'sub_directions',
+        name: '问路对话',
+        entrySceneId: 'sub_ask',
+        locals: [
+          { id: 'know_way', name: '记住路线', type: 'bool', min: 0, max: 0, initial: false },
+          { id: 'ask_times', name: '追问次数', type: 'int', min: 0, max: 3, initial: 0 },
+        ],
+        exits: [
+          { id: 'exit_back', label: '道谢后返回本次来处', kind: 'return', endingSceneId: null },
+          { id: 'exit_end', label: '凭路线结束整篇', kind: 'finish', endingSceneId: 'ending_guided' },
+        ],
+      },
+    ],
     scenes: [
       {
         id: 'village',
@@ -29,13 +52,23 @@ export function createSampleStory(): StoryProject {
         x: 60,
         y: 210,
         ending: false,
+        subroutineId: null,
         choices: [
           {
             id: 'c_enter_forest',
             text: '走进黑森林',
             condition: null,
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'forest',
+          },
+          {
+            id: 'c_ask_village',
+            text: '向村口老人问路',
+            condition: null,
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'call',
+            target: 'sub_directions',
           },
         ],
       },
@@ -46,26 +79,30 @@ export function createSampleStory(): StoryProject {
         x: 380,
         y: 210,
         ending: false,
+        subroutineId: null,
         choices: [
           {
             id: 'c_pick_torch',
             text: '在朽木上掰下一截火把',
             condition: { kind: 'cmp', item: 'torch', op: '<=', value: 1 },
-            effects: { itemOps: [{ item: 'torch', delta: 1 }], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [{ item: 'torch', delta: 1 }], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'forest',
           },
           {
             id: 'c_to_cave',
             text: '循着风声去山洞',
             condition: null,
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'cave',
           },
           {
             id: 'c_to_river',
             text: '沿河岸往下游走',
             condition: null,
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'riverbank',
           },
         ],
@@ -77,26 +114,30 @@ export function createSampleStory(): StoryProject {
         x: 700,
         y: 70,
         ending: false,
+        subroutineId: null,
         choices: [
           {
             id: 'c_mural',
             text: '研读洞壁上的星图',
             condition: { kind: 'not', child: { kind: 'flag', flag: 'found_map' } },
-            effects: { itemOps: [], setFlags: ['found_map'], clearFlags: [] },
+            effects: { itemOps: [], setFlags: ['found_map'], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'cave',
           },
           {
             id: 'c_tunnel',
             text: '举火把穿过隧道',
             condition: { kind: 'cmp', item: 'torch', op: '>=', value: 1 },
-            effects: { itemOps: [{ item: 'torch', delta: -1 }], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [{ item: 'torch', delta: -1 }], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'lighthouse',
           },
           {
             id: 'c_cave_back',
             text: '返回森林',
             condition: null,
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'forest',
           },
         ],
@@ -108,27 +149,39 @@ export function createSampleStory(): StoryProject {
         x: 700,
         y: 360,
         ending: false,
+        subroutineId: null,
         choices: [
           {
             id: 'c_rescue',
             text: '吃干粮扎营，等待救援',
             condition: { kind: 'cmp', item: 'ration', op: '>=', value: 1 },
-            effects: { itemOps: [{ item: 'ration', delta: -1 }], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [{ item: 'ration', delta: -1 }], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'ending_rescued',
           },
           {
             id: 'c_drift',
             text: '抱住枯木顺流漂走',
             condition: null,
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'ending_lost',
           },
           {
             id: 'c_river_back',
             text: '涉水回到森林',
             condition: null,
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'forest',
+          },
+          {
+            id: 'c_ask_fisher',
+            text: '向泊船的渔人问路',
+            condition: null,
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'call',
+            target: 'sub_directions',
           },
         ],
       },
@@ -139,19 +192,22 @@ export function createSampleStory(): StoryProject {
         x: 1020,
         y: 70,
         ending: false,
+        subroutineId: null,
         choices: [
           {
             id: 'c_light',
             text: '登上塔顶，重新点亮灯火',
             condition: null,
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'ending_good',
           },
           {
             id: 'c_star_door',
             text: '按星图转动底座圆环',
             condition: { kind: 'flag', flag: 'found_map' },
-            effects: { itemOps: [], setFlags: [], clearFlags: [] },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [] },
+            kind: 'goto',
             target: 'ending_secret',
           },
         ],
@@ -163,6 +219,7 @@ export function createSampleStory(): StoryProject {
         x: 1340,
         y: 20,
         ending: true,
+        subroutineId: null,
         choices: [],
       },
       {
@@ -172,6 +229,7 @@ export function createSampleStory(): StoryProject {
         x: 1340,
         y: 140,
         ending: true,
+        subroutineId: null,
         choices: [],
       },
       {
@@ -181,6 +239,7 @@ export function createSampleStory(): StoryProject {
         x: 1020,
         y: 480,
         ending: true,
+        subroutineId: null,
         choices: [],
       },
       {
@@ -190,7 +249,125 @@ export function createSampleStory(): StoryProject {
         x: 1340,
         y: 320,
         ending: true,
+        subroutineId: null,
         choices: [],
+      },
+      {
+        id: 'ending_guided',
+        title: '结局 · 循灯塔之光',
+        text: '问来的路线绕过整片黑森林。你沿着潮线直走，当夜就站在了亮着灯的塔下——这一次，是你替守塔人点的灯。',
+        x: 1340,
+        y: 460,
+        ending: true,
+        subroutineId: null,
+        choices: [],
+      },
+
+      // —— 可复用支线「问路对话」的 4 个节点 ——
+      {
+        id: 'sub_ask',
+        title: '问路 · 搭话',
+        text: '对方停下脚步打量你。雾这么大，光靠自己摸过去多半要迷路，你打算怎么问？',
+        x: 240,
+        y: 560,
+        ending: false,
+        subroutineId: 'sub_directions',
+        choices: [
+          {
+            id: 'c_sub_to_hint',
+            text: '请对方指一条去灯塔的路',
+            condition: null,
+            effects: {
+              itemOps: [],
+              setFlags: ['got_directions'],
+              clearFlags: [],
+              localOps: [{ var: 'know_way', value: true }],
+            },
+            kind: 'goto',
+            target: 'sub_hint',
+          },
+          {
+            id: 'c_sub_to_count',
+            text: '再追问一个细节',
+            condition: { kind: 'lcmp', var: 'ask_times', op: '<', value: 3 },
+            effects: { itemOps: [], setFlags: [], clearFlags: [], localOps: [{ var: 'ask_times', value: 1 }] },
+            kind: 'goto',
+            target: 'sub_count',
+          },
+          {
+            id: 'c_sub_to_bye',
+            text: '道谢，准备离开',
+            condition: null,
+            effects: NO_GLOBAL,
+            kind: 'goto',
+            target: 'sub_goodbye',
+          },
+        ],
+      },
+      {
+        id: 'sub_hint',
+        title: '问路 · 指路',
+        text: '对方在湿沙上画出海岸线：先顺潮沟走，见到三棵并生的黑松再左转。你把这条路牢牢记在心里。',
+        x: 560,
+        y: 640,
+        ending: false,
+        subroutineId: 'sub_directions',
+        choices: [
+          {
+            id: 'c_sub_hint_back',
+            text: '记牢路线，再问点别的',
+            condition: null,
+            effects: NO_GLOBAL,
+            kind: 'goto',
+            target: 'sub_ask',
+          },
+        ],
+      },
+      {
+        id: 'sub_count',
+        title: '问路 · 追问',
+        text: '你又追问了一处转弯。对方耐心地比划着，雾角在远处应和。（追问次数有上限，问到第三遍就不便再打扰。）',
+        x: 240,
+        y: 760,
+        ending: false,
+        subroutineId: 'sub_directions',
+        choices: [
+          {
+            id: 'c_sub_count_back',
+            text: '回到搭话处',
+            condition: null,
+            effects: NO_GLOBAL,
+            kind: 'goto',
+            target: 'sub_ask',
+          },
+        ],
+      },
+      {
+        id: 'sub_goodbye',
+        title: '问路 · 道别',
+        text: '对话到了尾声。你可以回到刚才来的地方继续旅程，也可以索性按问来的路线直奔灯塔。',
+        x: 560,
+        y: 800,
+        ending: false,
+        subroutineId: 'sub_directions',
+        choices: [
+          {
+            id: 'c_sub_return',
+            text: '返回本次来处',
+            condition: null,
+            effects: NO_GLOBAL,
+            kind: 'return',
+            target: '',
+          },
+          {
+            id: 'c_sub_finish',
+            text: '凭问来的路线直奔灯塔（结束整篇）',
+            condition: { kind: 'local', var: 'know_way' },
+            effects: NO_GLOBAL,
+            kind: 'finish',
+            target: 'ending_guided',
+          },
+        ],
       },
     ],
   };

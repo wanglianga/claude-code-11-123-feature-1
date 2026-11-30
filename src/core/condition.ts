@@ -1,18 +1,23 @@
 // 条件 AST 的求值与人类可读渲染。
-// 条件只能引用已声明的布尔标记和物品数量，比较对象是整数常量，不执行脚本。
+// 条件只能引用已声明的全局标记、全局物品数量与当前支线调用的局部变量，比较对象是整数常量，不执行脚本。
 
 import type {
   CompareOp,
   Condition,
   FlagId,
   ItemDef,
+  LocalVarDef,
   StoryState,
 } from './types';
 
 export interface ConditionContext {
   itemDefs: Map<string, ItemDef>;
-  /** 已声明的标记全集，用于识别未知引用；标记的真假一律以 state.flags 为准 */
+  /** 已声明的全局标记全集，用于识别未知引用；标记的真假一律以 state.flags 为准 */
   declaredFlags: Set<FlagId>;
+  /** 当前调用帧所属支线的局部变量声明；主线（无调用）时为 null */
+  localDefs: Map<string, LocalVarDef> | null;
+  /** 当前调用帧的局部变量值；主线（无调用）时为 null */
+  locals: Record<string, number | boolean> | null;
 }
 
 export class ConditionError extends Error {}
@@ -40,18 +45,35 @@ const OP_TEXT: Record<CompareOp, string> = {
   '<': '<',
 };
 
-/** 在给定完整状态上求值；引用未知标记/物品时抛 ConditionError（校验阶段也会先拦截） */
+/** 在给定完整状态上求值；引用未知标记/物品/局部变量时抛 ConditionError（校验阶段也会先拦截） */
 export function evalCondition(cond: Condition, state: StoryState, ctx: ConditionContext): boolean {
   const inventory = state.inventory;
   switch (cond.kind) {
     case 'flag':
-      // 标记真假只看当前完整状态，声明集合不参与求值
+      // 全局标记真假只看当前完整状态，声明集合不参与求值
       return state.flags.includes(cond.flag);
     case 'cmp': {
       if (!ctx.itemDefs.has(cond.item)) {
         throw new ConditionError(`条件引用了未声明的物品：${cond.item}`);
       }
       const n = inventory[cond.item] ?? 0;
+      return compare(n, cond.op, cond.value);
+    }
+    case 'local': {
+      if (!ctx.localDefs || !ctx.locals || !ctx.localDefs.has(cond.var)) {
+        throw new ConditionError(`条件引用了当前作用域不可见的局部变量：${cond.var}`);
+      }
+      return ctx.locals[cond.var] === true;
+    }
+    case 'lcmp': {
+      if (!ctx.localDefs || !ctx.locals || !ctx.localDefs.has(cond.var)) {
+        throw new ConditionError(`条件引用了当前作用域不可见的局部变量：${cond.var}`);
+      }
+      const def = ctx.localDefs.get(cond.var)!;
+      if (def.type !== 'int') {
+        throw new ConditionError(`局部变量「${cond.var}」不是整数类型，不能做数量比较`);
+      }
+      const n = Number(ctx.locals[cond.var] ?? 0);
       return compare(n, cond.op, cond.value);
     }
     case 'and':
@@ -75,6 +97,7 @@ export function isConditionMet(
 
 const FLAG_NAME = (id: string) => `标记「${id}」`;
 const ITEM_NAME = (id: string) => `「${id}」`;
+const LOCAL_NAME = (id: string) => `局部「${id}」`;
 
 /** 把条件 AST 渲染成中文表达式，供玩家与作者逐布核对 */
 export function conditionToText(cond: Condition | null): string {
@@ -84,6 +107,10 @@ export function conditionToText(cond: Condition | null): string {
       return FLAG_NAME(cond.flag);
     case 'cmp':
       return `${ITEM_NAME(cond.item)} 数量 ${OP_TEXT[cond.op]} ${cond.value}`;
+    case 'local':
+      return `${LOCAL_NAME(cond.var)} 为真`;
+    case 'lcmp':
+      return `${LOCAL_NAME(cond.var)} ${OP_TEXT[cond.op]} ${cond.value}`;
     case 'and':
       return `(${cond.children.map(conditionToText).join(' 且 ')})`;
     case 'or':
@@ -93,10 +120,15 @@ export function conditionToText(cond: Condition | null): string {
   }
 }
 
-/** 收集条件中引用的全部物品与标记（校验用） */
-export function collectRefs(cond: Condition | null): { items: Set<string>; flags: Set<string> } {
+/** 收集条件中引用的全部全局物品、全局标记与局部变量（校验用） */
+export function collectRefs(cond: Condition | null): {
+  items: Set<string>;
+  flags: Set<string>;
+  locals: Set<string>;
+} {
   const items = new Set<string>();
   const flags = new Set<string>();
+  const locals = new Set<string>();
   const walk = (c: Condition | null): void => {
     if (c === null) return;
     switch (c.kind) {
@@ -105,6 +137,12 @@ export function collectRefs(cond: Condition | null): { items: Set<string>; flags
         return;
       case 'cmp':
         items.add(c.item);
+        return;
+      case 'local':
+        locals.add(c.var);
+        return;
+      case 'lcmp':
+        locals.add(c.var);
         return;
       case 'and':
       case 'or':
@@ -116,5 +154,5 @@ export function collectRefs(cond: Condition | null): { items: Set<string>; flags
     }
   };
   walk(cond);
-  return { items, flags };
+  return { items, flags, locals };
 }

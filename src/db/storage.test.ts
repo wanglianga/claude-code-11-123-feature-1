@@ -20,7 +20,7 @@ describe('IndexedDB 存储往返', () => {
     await saveDraft(project);
     const loaded = await loadDraft(project.id);
     expect(loaded?.title).toBe('雾灯塔');
-    expect(loaded?.scenes).toHaveLength(9);
+    expect(loaded?.scenes).toHaveLength(14); // 10 个主线场景 + 4 个问路支线节点
 
     const published = publishProject(project, [], new Date().toISOString());
     expect(published.ok).toBe(true);

@@ -220,12 +220,21 @@ export default function VerifyView({ project, onReplay }: Props) {
                       <strong>第 {idx + 1} 步</strong> · 在「
                       {project.scenes.find((s) => s.id === step.sceneId)?.title ?? step.sceneId}」选择：
                       {step.choiceText}
+                      <span className="pill info" style={{ marginLeft: 6 }}>
+                        {step.kind === 'goto' ? '跳转' : step.kind === 'call' ? '调用支线' : step.kind === 'return' ? '返回调用处' : '结束整篇'}
+                      </span>
                       <div className="muted">条件：{step.conditionText ?? '无条件（恒成立）'}</div>
                       <div className="muted">
                         效果：{step.effectTexts.length > 0 ? step.effectTexts.join('；') : '无'}
                       </div>
                       <div className="muted">
-                        进入场景：{project.scenes.find((s) => s.id === step.nextSceneId)?.title ?? step.nextSceneId}
+                        {step.kind === 'call'
+                          ? `进入支线：${project.subroutines.find((s) => s.id === step.subroutineId)?.name ?? step.subroutineId}`
+                          : step.kind === 'return'
+                            ? `返回到本次调用处：${project.scenes.find((s) => s.id === step.resolvedSceneId)?.title ?? step.resolvedSceneId}`
+                            : step.kind === 'finish'
+                              ? `结束整篇，落到结局：${project.scenes.find((s) => s.id === step.resolvedSceneId)?.title ?? step.resolvedSceneId}`
+                              : `进入场景：${project.scenes.find((s) => s.id === step.nextSceneId)?.title ?? step.nextSceneId}`}
                       </div>
                     </div>
                   ))}

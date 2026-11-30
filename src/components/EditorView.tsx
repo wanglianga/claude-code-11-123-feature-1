@@ -4,11 +4,12 @@ import { emptyScene, emptyChoice } from '../state/projectFactory';
 import { exportProjectFile, importProjectFromText } from '../core/transfer';
 import GraphCanvas from './GraphCanvas';
 import SceneInspector from './SceneInspector';
+import SubroutineInspector from './SubroutineInspector';
 import DeclarationsInspector from './DeclarationsInspector';
 import ValidationPanel from './ValidationPanel';
 import { useToast } from '../state/toast';
 
-type InspectorTab = 'scene' | 'decl' | 'check';
+type InspectorTab = 'scene' | 'sub' | 'decl' | 'check';
 
 interface Props {
   project: StoryProject;
@@ -132,6 +133,9 @@ export default function EditorView({ project, onChange, onPublish }: Props) {
           <button className={inspectorTab === 'scene' ? 'active' : ''} onClick={() => setInspectorTab('scene')}>
             场景与选择
           </button>
+          <button className={inspectorTab === 'sub' ? 'active' : ''} onClick={() => setInspectorTab('sub')}>
+            支线与调用（{project.subroutines.length}）
+          </button>
           <button className={inspectorTab === 'decl' ? 'active' : ''} onClick={() => setInspectorTab('decl')}>
             物品与标记
           </button>
@@ -152,6 +156,17 @@ export default function EditorView({ project, onChange, onPublish }: Props) {
           ) : (
             <p className="muted">请在画布上选择一个场景。</p>
           ))}
+        {inspectorTab === 'sub' && (
+          <SubroutineInspector
+            project={project}
+            onChange={onChange}
+            onLocateScene={(sceneId) => {
+              setSelectedSceneId(sceneId);
+              setSelectedChoiceId(null);
+              setInspectorTab('scene');
+            }}
+          />
+        )}
         {inspectorTab === 'decl' && <DeclarationsInspector project={project} onChange={onChange} />}
         {inspectorTab === 'check' && <ValidationPanel project={project} onPublish={onPublish} onLocate={locate} />}
       </div>

@@ -1,5 +1,7 @@
 // 可达性验证：从指定初态出发，查找到达目标结局的最少选择路线。
-// 提供两种算法，均以「完整状态」（场景+标记+背包）为去重/防环单位：
+// 搜索与玩家试玩共用同一个引擎：调用压栈、返回弹栈、结束整篇与最大调用深度的判定完全同源，
+// 因此“验证器按相同深度和调用语义检查结局”，不会出现验证能到、玩家却到不了的分叉。
+// 提供两种算法，均以「完整状态」（场景+标记+背包+调用栈/局部变量）为去重/防环单位：
 //   BFS  ：全局 visited 去重，少重复展开；宽分支下需要保存更多状态。
 //   IDDFS ：逐深加深，仅阻止当前路径上的循环；同时存量小，但会重复走浅层。
 
@@ -49,18 +51,23 @@ function toStep(apply: ReturnType<typeof applyChoice>): RouteStep {
     conditionText: s.conditionText,
     effectTexts: s.effectTexts,
     nextSceneId: s.nextSceneId,
+    kind: s.kind,
+    subroutineId: s.subroutineId,
+    resolvedSceneId: s.resolvedSceneId,
   };
 }
 
-/** 展开一个状态：返回所有真正可走（条件成立且效果合法）的后继 */
-function successors(project: StoryProject, frame: SearchFrame, ctx: ReturnType<typeof buildContext>): SearchFrame[] {
+/** 展开一个状态：返回所有真正可走（条件成立、深度未超限且效果合法）的后继 */
+function successors(project: StoryProject, frame: SearchFrame): SearchFrame[] {
   const out: SearchFrame[] = [];
+  // 上下文按当前状态建立：局部变量作用域随调用栈顶切换
+  const ctx = buildContext(project, frame.state);
   for (const choice of availableChoices(project, frame.state, ctx)) {
     try {
       const applied = applyChoice(project, frame.state, choice.id, ctx);
       out.push({ state: applied.state, path: [...frame.path, toStep(applied)] });
     } catch {
-      // 效果无法合法应用（数量越界等）的选项视为封死，不展开
+      // 效果无法合法应用（数量越界、局部越界等）的选项视为封死，不展开
     }
   }
   return out;
@@ -73,7 +80,6 @@ function bfs(
   budget: number,
 ): SearchResult {
   const stats = baseStats('BFS', budget);
-  const ctx = buildContext(project);
   const visited = new Set<string>([stateKey(start)]);
   const queue: SearchFrame[] = [{ state: cloneState(start), path: [] }];
   let truncated = false;
@@ -98,7 +104,7 @@ function bfs(
       break;
     }
 
-    for (const next of successors(project, frame, ctx)) {
+    for (const next of successors(project, frame)) {
       if (next.state.sceneId === targetSceneId) {
         stats.depthReached = Math.max(stats.depthReached, next.path.length);
         stats.peakStored = Math.max(stats.peakStored, visited.size);
@@ -106,7 +112,7 @@ function bfs(
         return win(next.path, stats, `BFS 找到最少 ${next.path.length} 步路线`);
       }
       const key = stateKey(next.state);
-      // 只有完整状态相同才去重：场景相同但背包/标记不同会各自保留
+      // 只有完整状态相同才去重：场景/背包/标记相同但调用栈或局部变量不同会各自保留
       if (!visited.has(key)) {
         visited.add(key);
         queue.push(next);
@@ -128,7 +134,6 @@ function iddfs(
   budget: number,
 ): SearchResult {
   const stats = baseStats('IDDFS', budget);
-  const ctx = buildContext(project);
   let truncated = false;
 
   if (start.sceneId === targetSceneId) {
@@ -150,7 +155,7 @@ function iddfs(
       roundExpanded += 1;
       stats.peakStored = Math.max(stats.peakStored, pathKeys.size + 1);
 
-      for (const next of successors(project, frame, ctx)) {
+      for (const next of successors(project, frame)) {
         if (next.state.sceneId === targetSceneId) return next;
         if (next.path.length >= limit) {
           cutoff = true;
@@ -204,6 +209,7 @@ function lose(stats: SearchStats, message: string): SearchResult {
 function exhausted(stats: SearchStats, message: string): SearchResult {
   return { reachable: false, truncated: true, depth: null, route: null, stats, message };
 }
+
 export function searchRoute(
   project: StoryProject,
   start: StoryState,

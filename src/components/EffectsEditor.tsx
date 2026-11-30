@@ -1,20 +1,25 @@
-import type { Effect, StoryProject } from '../core/types';
+import type { Effect, LocalOp, StoryProject, SubroutineDef } from '../core/types';
 
 interface Props {
   effect: Effect;
   project: StoryProject;
+  /** 当前编辑场景所属支线；非空时才允许编辑局部变量写 */
+  subroutine: SubroutineDef | null;
   onChange: (next: Effect) => void;
 }
 
-/** 效果编辑：物品整数增减（上限由物品声明约束）、标记置真/置假 */
-export default function EffectsEditor({ effect, project, onChange }: Props) {
+/** 效果编辑：全局物品整数增减、全局标记置真/置假，以及支线局部变量写（仅支线场景） */
+export default function EffectsEditor({ effect, project, subroutine, onChange }: Props) {
   const setItemOps = (itemOps: Effect['itemOps']) => onChange({ ...effect, itemOps });
   const setFlags = (setFlags: string[]) => onChange({ ...effect, setFlags });
   const clearFlags = (clearFlags: string[]) => onChange({ ...effect, clearFlags });
+  const setLocalOps = (localOps: LocalOp[]) => onChange({ ...effect, localOps });
 
   const toggleSet = (list: string[], id: string, commit: (v: string[]) => void) => {
     commit(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   };
+
+  const locals = subroutine?.locals ?? [];
 
   return (
     <div className="stack">
@@ -99,6 +104,87 @@ export default function EffectsEditor({ effect, project, onChange }: Props) {
           </span>
         )}
       </div>
+
+      {subroutine ? (
+        <div>
+          <label>支线局部变量写（只在本次调用内有效，返回即丢弃；同名局部在嵌套调用间相互遮蔽）</label>
+          {effect.localOps.map((op, idx) => {
+            const def = locals.find((v) => v.id === op.var);
+            return (
+              <div className="row" key={idx} style={{ marginBottom: 6 }}>
+                <select
+                  value={op.var}
+                  onChange={(e) =>
+                    setLocalOps(effect.localOps.map((o, i) => (i === idx ? { ...o, var: e.target.value } : o)))
+                  }
+                >
+                  <option value="">— 局部变量 —</option>
+                  {locals.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}{v.type === 'int' ? `（${v.min}~${v.max}）` : '（布尔）'}
+                    </option>
+                  ))}
+                </select>
+                {def?.type === 'bool' ? (
+                  <select
+                    className="fixed"
+                    style={{ width: 100 }}
+                    value={String(op.value)}
+                    onChange={(e) =>
+                      setLocalOps(
+                        effect.localOps.map((o, i) =>
+                          i === idx ? { ...o, value: e.target.value === 'true' } : o,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="true">置真</option>
+                    <option value="false">置假</option>
+                  </select>
+                ) : (
+                  <input
+                    className="fixed"
+                    style={{ width: 100 }}
+                    type="number"
+                    value={typeof op.value === 'number' ? op.value : 0}
+                    onChange={(e) =>
+                      setLocalOps(
+                        effect.localOps.map((o, i) =>
+                          i === idx ? { ...o, value: Number(e.target.value) } : o,
+                        ),
+                      )
+                    }
+                    aria-label="整数增量（先合计再核上下界）"
+                  />
+                )}
+                <button
+                  className="small-btn danger fixed"
+                  onClick={() => setLocalOps(effect.localOps.filter((_, i) => i !== idx))}
+                >
+                  删
+                </button>
+              </div>
+            );
+          })}
+          <button
+            className="small-btn"
+            onClick={() => {
+              const first = locals[0];
+              setLocalOps([
+                ...effect.localOps,
+                first
+                  ? { var: first.id, value: first.type === 'bool' ? true : 1 }
+                  : { var: '', value: 0 },
+              ]);
+            }}
+          >
+            + 一行局部变量变化
+          </button>
+          {locals.length === 0 && <span className="muted">本支线还没有声明局部变量。</span>}
+        </div>
+      ) : (
+        <div className="muted">主线场景不能写支线局部变量；进入支线场景后才会出现该编辑区。</div>
+      )}
     </div>
   );
 }

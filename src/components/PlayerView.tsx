@@ -8,12 +8,15 @@ import type {
 } from '../core/types';
 import {
   applyChoice,
-  availableChoices,
+  buildContext,
+  describeChoices,
   getScene,
+  getSubroutine,
   initialState,
+  currentSubroutine,
 } from '../core/engine';
 import { conditionToText } from '../core/condition';
-import { createSave, verifySaveBinding } from '../core/transfer';
+import { createSave, verifySaveLoadable } from '../core/transfer';
 import { deleteSave, listSavesOfSnapshot, putSave } from '../db/storage';
 import { useToast } from '../state/toast';
 
@@ -30,6 +33,13 @@ interface Props {
   onSelectSnapshot: (snapshotId: string) => void;
   onClearReplay: () => void;
 }
+
+const KIND_TAG: Record<PlayStep['kind'], string> = {
+  goto: '跳转',
+  call: '调用支线',
+  return: '返回调用处',
+  finish: '结束整篇',
+};
 
 export default function PlayerView({
   snapshots,
@@ -99,12 +109,15 @@ export default function PlayerView({
   }
 
   const project = activeSnapshot.project;
-  const choices = availableChoices(project, state);
+  const ctx = buildContext(project, state);
+  const availability = describeChoices(project, state, ctx);
   const inReplay = replay !== null && replayIndex !== null;
+  const sub = currentSubroutine(project, state);
+  const frame = state.callStack.length > 0 ? state.callStack[state.callStack.length - 1] : null;
 
   const choose = (choiceId: string) => {
     try {
-      const { state: next, step } = applyChoice(project, state, choiceId);
+      const { state: next, step } = applyChoice(project, state, choiceId, ctx);
       setState(next);
       setHistory((h) => [...h, step]);
       if (inReplay) setReplayIndex((i) => (i === null ? null : i + 1));
@@ -123,19 +136,21 @@ export default function PlayerView({
     const save = createSave(activeSnapshot, state, history, `存档 ${new Date().toLocaleString()}`, new Date().toISOString());
     putSave(save)
       .then(() => listSavesOfSnapshot(activeSnapshot.snapshotId).then(setSaves))
-      .then(() => toast('进度已保存，存档绑定当前快照与完整玩家状态', 'ok'))
+      .then(() => toast('进度已保存：存档绑定快照，并完整记录调用栈与各帧局部变量', 'ok'))
       .catch((e) => toast(`存档失败：${String(e)}`, 'err'));
   };
 
   const loadSave = (save: SaveSlot) => {
-    if (!verifySaveBinding(save, activeSnapshot)) {
-      toast('存档与当前快照不匹配（快照 id 或内容哈希不一致），拒绝读取', 'err');
+    // 完整把关：绑定不符或调用栈/局部变量缺帧，都只报不可恢复，绝不拼接另一版本支线
+    const check = verifySaveLoadable(save, activeSnapshot);
+    if (!check.ok) {
+      toast(check.reason, 'err');
       return;
     }
     setState(structuredClone(save.state));
     setHistory(structuredClone(save.history));
     setReplayIndex(null);
-    toast('存档已读取', 'ok');
+    toast('存档已读取，调用栈与局部变量已精确恢复', 'ok');
   };
 
   const removeSave = (saveId: string) => {
@@ -184,12 +199,13 @@ export default function PlayerView({
           <div className="flex-between">
             <h3 style={{ margin: 0 }} data-testid="player-scene-title">
               {scene.title}{scene.ending && <span className="pill warn" style={{ marginLeft: 8 }}>结局</span>}
+              {sub && <span className="pill info" style={{ marginLeft: 8 }}>支线：{sub.name}（第 {state.callStack.length} 层）</span>}
             </h3>
             <span className="muted">已走 {history.length} 步</span>
           </div>
           <p className="scene-text">{scene.text}</p>
 
-          <label>背包</label>
+          <label>背包（全局，支线可读改，返回不会抹掉合法的全局变化）</label>
           <div className="bag">
             {project.items.map((item) => (
               <span key={item.id} className="item">
@@ -198,7 +214,7 @@ export default function PlayerView({
             ))}
             {project.items.length === 0 && <span className="muted">本作品没有物品</span>}
           </div>
-          <label style={{ marginTop: 10 }}>标记</label>
+          <label style={{ marginTop: 10 }}>标记（全局）</label>
           <div className="flags">
             {project.flags.length === 0 && <span className="muted">本作品没有标记</span>}
             {project.flags.map((f) =>
@@ -209,6 +225,21 @@ export default function PlayerView({
               ),
             )}
           </div>
+
+          {sub && frame && (
+            <>
+              <label style={{ marginTop: 10 }}>本次调用的局部变量（仅本帧有效，返回即丢弃）</label>
+              <div className="bag">
+                {sub.locals.map((v) => (
+                  <span key={v.id} className="item" data-testid={`local-${v.id}`}>
+                    {v.name}：{v.type === 'bool' ? (frame.locals[v.id] === true ? '真' : '假') : String(frame.locals[v.id] ?? 0)}
+                    {v.type === 'int' ? `（${v.min}~${v.max}）` : ''}
+                  </span>
+                ))}
+                {sub.locals.length === 0 && <span className="muted">本支线没有局部变量</span>}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="card">
@@ -218,21 +249,31 @@ export default function PlayerView({
           ) : inReplay && replayStep ? (
             <div className="stack">
               <button className="primary choice-btn" onClick={() => choose(replayStep.choiceId)}>
-                <span>▶ 回放第 {replayIndex! + 1} 步：{replayStep.choiceText}</span>
+                <span>▶ 回放第 {replayIndex! + 1} 步：{replayStep.choiceText}（{KIND_TAG[replayStep.kind]}）</span>
                 <span className="cond">条件：{replayStep.conditionText ?? '无条件（恒成立）'}</span>
                 <span className="cond">效果：{replayStep.effectTexts.length > 0 ? replayStep.effectTexts.join('；') : '无'}</span>
               </button>
-              {choices.length > 1 && (
+              {availability.length > 1 && (
                 <p className="muted">回放中也可改点其他可选项；继续按上方按钮则保持验证路线。</p>
               )}
             </div>
           ) : (
             <div className="stack">
-              {choices.length === 0 && <p className="muted">当前状态没有任何条件成立的选项（非结局场景下这通常意味着被卡死）。</p>}
-              {choices.map((c) => (
-                <button key={c.id} className="choice-btn" onClick={() => choose(c.id)}>
-                  <span>{c.text}</span>
-                  {c.condition && <span className="cond">显示条件：{conditionToText(c.condition)}</span>}
+              {availability.length === 0 && <p className="muted">当前状态没有任何条件成立的选项（非结局场景下这通常意味着被卡死）。</p>}
+              {availability.map(({ choice, available, reason }) => (
+                <button
+                  key={choice.id}
+                  className="choice-btn"
+                  disabled={!available}
+                  onClick={() => available && choose(choice.id)}
+                  data-testid={`choice-${choice.id}`}
+                >
+                  <span>
+                    {choice.text}
+                    <span className="pill info" style={{ marginLeft: 8 }}>{KIND_TAG[choice.kind]}</span>
+                  </span>
+                  {choice.condition && <span className="cond">显示条件：{conditionToText(choice.condition)}</span>}
+                  {!available && <span className="cond" style={{ color: 'var(--danger)' }}>不可选：{reason}</span>}
                 </button>
               ))}
             </div>
@@ -248,7 +289,17 @@ export default function PlayerView({
             {history.map((step, idx) => (
               <div className="route-step" key={idx}>
                 <strong>第 {idx + 1} 步</strong>：{step.choiceText}
+                <span className="pill info" style={{ marginLeft: 6 }}>{KIND_TAG[step.kind]}</span>
                 <div className="muted">条件（按旧状态判断）：{step.conditionText ?? '无条件'} · 效果：{step.effectTexts.join('；') || '无'}</div>
+                {step.kind === 'call' && (
+                  <div className="muted">进入支线「{getSubroutine(project, step.subroutineId ?? '')?.name ?? step.subroutineId}」，已保存返回场景与本次局部变量</div>
+                )}
+                {step.kind === 'return' && (
+                  <div className="muted">返回到本次调用处：{getScene(project, step.resolvedSceneId ?? '')?.title ?? step.resolvedSceneId}</div>
+                )}
+                {step.kind === 'finish' && (
+                  <div className="muted">结束整篇，落到结局：{getScene(project, step.resolvedSceneId ?? '')?.title ?? step.resolvedSceneId}</div>
+                )}
               </div>
             ))}
           </div>
@@ -257,21 +308,50 @@ export default function PlayerView({
 
       <div className="side-stack">
         <div className="card">
+          <h3>调用链（深度 {state.callStack.length} / {project.maxCallDepth}）</h3>
+          <p className="muted">
+            共享支线 + 返回栈模式：每个调用帧保存“返回场景 + 调用选择 + 本次局部变量”。
+            同一支线从不同入口进入，返回时各自回到本次调用处；空返回栈不会被当作自动通关。
+          </p>
+          {state.callStack.length === 0 && <p className="muted">当前在主线，没有进行中的支线调用。</p>}
+          {[...state.callStack].map((frameItem, idx) => {
+            const fSub = getSubroutine(project, frameItem.subroutineId);
+            const returnScene = getScene(project, frameItem.returnSceneId);
+            return (
+              <div className="choice-item" key={idx} style={{ marginBottom: 8 }}>
+                <div className="flex-between">
+                  <strong>第 {idx + 1} 层 · {fSub?.name ?? frameItem.subroutineId}</strong>
+                  {idx === state.callStack.length - 1 && <span className="pill info">当前</span>}
+                </div>
+                <div className="muted">返回到：{returnScene?.title ?? frameItem.returnSceneId}</div>
+                <div className="muted">
+                  局部：{Object.keys(frameItem.locals).length === 0
+                    ? '无'
+                    : Object.entries(frameItem.locals).map(([k, v]) => `${fSub?.locals.find((d) => d.id === k)?.name ?? k}=${String(v)}`).join('，')}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="card">
           <h3>存档（{saves.length}）</h3>
-          <p className="muted">存档绑定快照 id、作品 id 与内容哈希；换快照或快照内容变化都会被拒绝读取。</p>
+          <p className="muted">存档绑定快照 id、作品 id 与内容哈希，并完整保存调用栈/局部变量；读档缺帧或版本不符只报不可恢复，不会拼接另一版本支线。</p>
           {saves.length === 0 && <p className="muted">还没有存档。</p>}
           {saves.map((save) => {
-            const valid = verifySaveBinding(save, activeSnapshot);
+            const check = verifySaveLoadable(save, activeSnapshot);
+            const valid = check.ok;
             return (
               <div key={save.saveId} className="choice-item" style={{ marginBottom: 8 }}>
                 <div className="flex-between">
                   <strong>{save.label}</strong>
-                  <span className={`pill ${valid ? 'ok' : 'err'}`}>{valid ? '绑定匹配' : '快照不匹配'}</span>
+                  <span className={`pill ${valid ? 'ok' : 'err'}`}>{valid ? '可读取' : '不可恢复'}</span>
                 </div>
                 <div className="muted">
-                  场景：{getScene(project, save.state.sceneId)?.title ?? save.state.sceneId} · 步数 {save.history.length}
+                  场景：{getScene(project, save.state.sceneId)?.title ?? save.state.sceneId} · 调用深度 {save.state.callStack?.length ?? 0} · 步数 {save.history.length}
                 </div>
                 <div className="muted">{new Date(save.savedAt).toLocaleString()}</div>
+                {!valid && <div className="muted" style={{ color: 'var(--danger)' }}>{check.reason}</div>}
                 <div className="row" style={{ marginTop: 6 }}>
                   <button className="small-btn primary" disabled={!valid} onClick={() => loadSave(save)}>读取</button>
                   <button className="small-btn danger" onClick={() => removeSave(save.saveId)}>删除</button>
