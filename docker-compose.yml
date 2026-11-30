@@ -1,0 +1,8 @@
+services:
+  branchwork:
+    build: .
+    image: branchwork-story-studio:latest
+    container_name: branchwork-story-studio
+    ports:
+      - "8080:80"
+    restart: unless-stopped
